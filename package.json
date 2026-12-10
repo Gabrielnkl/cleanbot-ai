@@ -7,7 +7,7 @@
     "dev:api": "npm --workspace @cleanbot/api run dev",
     "dev:web": "npm --workspace @cleanbot/web run dev",
     "build": "npm --workspace @cleanbot/shared run build && npm --workspace @cleanbot/api run build && npm --workspace @cleanbot/web run build",
-    "typecheck": "npm --workspace @cleanbot/shared run typecheck && npm --workspace @cleanbot/api run typecheck && npm --workspace @cleanbot/web run typecheck",
+    "typecheck": "npm --workspace @cleanbot/shared run build && npm --workspace @cleanbot/api run typecheck && npm --workspace @cleanbot/web run typecheck",
     "test": "npm run test --workspaces --if-present",
     "db:generate": "npm --workspace @cleanbot/api run db:generate",
     "db:migrate": "npm --workspace @cleanbot/api run db:migrate"
