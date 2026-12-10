@@ -1,12 +1,29 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import { healthResponseSchema } from "@cleanbot/shared";
+import { agentChatRequestSchema, agentChatResponseSchema, healthResponseSchema } from "@cleanbot/shared";
+import { AgentModelError } from "../agent/errors.js";
+import { AgentService, createAgentService } from "../agent/agent-service.js";
+import { readAgentConfig } from "../agent/config.js";
+import { createOpenAIResponsesClient } from "../agent/model-client.js";
+import { RobotRuntime } from "../agent/robot-runtime.js";
 
-export async function buildApp(): Promise<FastifyInstance> {
+export interface BuildAppOptions {
+  readonly agentService?: Pick<AgentService, "run">;
+  readonly runtime?: RobotRuntime;
+}
+
+export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: true });
   await app.register(cors, { origin: true });
   await app.register(websocket);
+  const runtime = options.runtime ?? new RobotRuntime();
+  let agentService = options.agentService;
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (agentService === undefined && apiKey !== undefined && apiKey.trim().length > 0) {
+    const config = readAgentConfig();
+    agentService = createAgentService(createOpenAIResponsesClient(apiKey, config.model, config.requestTimeoutMs), runtime, config);
+  }
 
   app.get("/health", async (_request, reply) => {
     const payload = healthResponseSchema.parse({ status: "ok", service: "cleanbot-api" });
@@ -15,6 +32,35 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/ws", { websocket: true }, (socket) => {
     socket.send(JSON.stringify({ type: "connected" }));
+  });
+
+  app.post("/api/agent/chat", async (request, reply) => {
+    const validation = agentChatRequestSchema.safeParse(request.body);
+    if (!validation.success) {
+      return reply.code(400).send({
+        error: {
+          code: "invalid_request",
+          message: validation.error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; "),
+        },
+      });
+    }
+    if (agentService === undefined) {
+      return reply.code(503).send({
+        error: { code: "agent_not_configured", message: "Set OPENAI_API_KEY on the API server to enable the agent." },
+      });
+    }
+
+    try {
+      const result = await agentService.run(validation.data.instruction);
+      return reply.send(agentChatResponseSchema.parse(result));
+    } catch (error) {
+      if (error instanceof AgentModelError) {
+        request.log.error({ error: error.message }, "Agent model request failed");
+        return reply.code(502).send({ error: { code: "model_error", message: "The agent could not complete the model request." } });
+      }
+      request.log.error({ error: error instanceof Error ? error.message : "unknown" }, "Agent request failed");
+      return reply.code(500).send({ error: { code: "agent_error", message: "The agent request failed." } });
+    }
   });
 
   return app;
