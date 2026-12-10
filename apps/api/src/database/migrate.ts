@@ -1,9 +1,8 @@
-import "dotenv/config";
-import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { db, sqlite } from "./client.js";
+import { applyMigrations } from "./migration-runner.js";
 
 try {
-  migrate(db, { migrationsFolder: "./drizzle" });
+  applyMigrations();
   console.log("Database migrations applied.");
 } finally {
   sqlite.close();

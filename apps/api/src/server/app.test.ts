@@ -3,24 +3,33 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
 import { RobotRuntime } from "../agent/robot-runtime.js";
 import { dashboardEventSchema } from "@cleanbot/shared";
+import { createTestPersistence } from "./test-persistence.js";
+import { AutonomousTaskService } from "../tasks/index.js";
 
 describe("API foundation", () => {
   let app: FastifyInstance | undefined;
+  let testDatabase: ReturnType<typeof createTestPersistence> | undefined;
 
   afterEach(async () => {
     await app?.close();
     app = undefined;
+    testDatabase?.database.sqlite.close();
+    testDatabase = undefined;
   });
 
   it("returns a validated health response", async () => {
-    app = await buildApp();
+    testDatabase = createTestPersistence();
+    app = await buildApp({ persistence: testDatabase.repository });
     const response = await app.inject({ method: "GET", url: "/health" });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ status: "ok", service: "cleanbot-api" });
   });
 
   it("creates and inspects autonomous task snapshots", async () => {
-    app = await buildApp({ runtime: new RobotRuntime({ yieldBetweenTicks: async () => undefined }) });
+    testDatabase = createTestPersistence();
+    const runtime = new RobotRuntime({ yieldBetweenTicks: async () => undefined });
+    const taskService = new AutonomousTaskService(runtime, { onCheckpoint: (snapshot, state) => testDatabase?.repository.persistTaskCheckpoint(snapshot, state) });
+    app = await buildApp({ runtime, persistence: testDatabase.repository, taskService });
     const invalid = await app.inject({ method: "POST", url: "/api/tasks", payload: { kind: "something_else" } });
     expect(invalid.statusCode).toBe(400);
 
@@ -30,10 +39,18 @@ describe("API foundation", () => {
     const inspected = await app.inject({ method: "GET", url: `/api/tasks/${taskId}` });
     expect(inspected.statusCode).toBe(200);
     expect(inspected.json()).toMatchObject({ id: taskId, kind: "clean_house_and_return" });
+    const history = await app.inject({ method: "GET", url: "/api/history/tasks" });
+    expect(history.statusCode).toBe(200);
+    expect(history.json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: taskId })]));
+    const sessions = await app.inject({ method: "GET", url: "/api/history/sessions" });
+    expect(sessions.statusCode).toBe(200);
+    expect(sessions.json()).toEqual(expect.arrayContaining([expect.objectContaining({ taskId })]));
+    await taskService.waitForTask(taskId);
   });
 
   it("sends a versioned authoritative snapshot when a WebSocket client connects", async () => {
-    app = await buildApp();
+    testDatabase = createTestPersistence();
+    app = await buildApp({ persistence: testDatabase.repository });
     const address = await app.listen({ port: 0, host: "127.0.0.1" });
     const client = new WebSocket(address.replace(/^http/, "ws") + "/ws");
     const firstEvent = await new Promise<unknown>((resolve, reject) => {

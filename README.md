@@ -38,7 +38,7 @@ curl -X POST http://127.0.0.1:3001/api/agent/chat \
 
 ## Database
 
-Drizzle table definitions are in `apps/api/src/database/schema.ts`. Generate a migration with `npm run db:generate`, then apply it with `npm run db:migrate`. SQLite files are kept under `apps/api/data` when using the example URL; the database client creates the directory as needed.
+Drizzle table definitions are in `apps/api/src/database/schema.ts`. Generate a migration with `npm run db:generate`, then apply it with `npm run db:migrate`. SQLite files are kept under `apps/api/data` when using the example URL; the database client creates the directory as needed. The API applies checked-in migrations at startup.
 
 ## Checks
 
@@ -64,7 +64,7 @@ The tools are `get_robot_status`, `get_house_map`, `navigate_to`, `clean_current
 
 Battery estimates use A* shortest-path movement cost (`0.5` percentage points per move), the simulator's cleaning cost (`0.5` points per dirty cell), and a fixed 2 percentage-point return reserve. The estimator checks a route to the dock before each movement and cleaning operation; battery values only change through simulator actions. A newly unreachable dock produces a blocked task instead of unsafe movement.
 
-Pause requests take effect at the next simulator tick boundary. Resume starts planning again from the live environment and battery state. Tasks and live simulator state are held in memory and reset on API restart; M6 connects the task endpoints to the dashboard, without persistence.
+Pause requests take effect at the next simulator tick boundary. Resume starts planning again from the live environment and battery state. Task state, cleaning sessions, meaningful events, house configuration, and structured preferences are persisted by M7.
 
 ## M6 interactive dashboard
 
@@ -78,9 +78,14 @@ Task controls call the M5 `/api/tasks` endpoints; chat calls M4 `/api/agent/chat
 
 - `apps/web`, `apps/api`, and `packages/shared` are npm workspaces, keeping the UI, server, and shared contracts separate while allowing a single install and root commands.
 - The server owns the API and authoritative simulator state. The browser only displays state and sends user intents.
-- SQLite is wired through Drizzle, but live simulator state stays out of the database. The initial schema covers rooms, sessions, events, memory, and preferences.
+- SQLite access is isolated behind `apps/api/src/database/repository.ts`; routes and task orchestration use repository operations rather than issuing SQL. Drizzle migrations are checked in under `apps/api/drizzle`.
+- Each task checkpoint stores a versioned, Zod-validated full simulator snapshot (environment and robot state). It deliberately excludes navigation waypoints: navigation must be rebuilt from the recovered robot position.
+- On API restart, the saved house environment is restored, but unfinished tasks are marked interrupted and their sessions closed. Tasks are not automatically resumed because the live task service is not hydrated; even a valid checkpoint requires an explicit future recovery/resume workflow. Startup resets the robot to the dock while retaining persisted dirt and house layout.
+- Event history records lifecycle and meaningful domain changes, not every movement or WebSocket update. Session summaries aggregate cells cleaned, battery levels, and visited rooms.
+- Robot memory is structured and validated (`room_description`, `room_priority`, `cleaning_restriction`); it is stored separately from authoritative house configuration. User preferences accept bounded scalar or string-list values.
+- The simulator remains database-independent. The task service emits versioned checkpoints through an optional callback, so simulator/task logic can be tested without SQLite.
 - OpenAI credentials remain server-side and are never passed to the frontend.
 
 ## Roadmap
 
-M1 foundation ✓ → M2 deterministic simulation ✓ → M3 navigation ✓ → M4 OpenAI agent ✓ → M5 autonomous behavior ✓ → M6 real-time dashboard ✓ → M7 persistent memory → M8 portfolio polish.
+M1 foundation ✓ → M2 deterministic simulation ✓ → M3 navigation ✓ → M4 OpenAI agent ✓ → M5 autonomous behavior ✓ → M6 real-time dashboard ✓ → M7 persistent memory ✓ → M8 portfolio polish.

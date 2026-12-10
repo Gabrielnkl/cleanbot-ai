@@ -1,9 +1,11 @@
 import {
   agentChatResponseSchema,
   autonomousTaskSnapshotSchema,
+  cleaningSessionRecordSchema,
   type AgentChatResponse,
   type AutonomousTaskSnapshot,
   type CreateAutonomousTaskRequest,
+  type CleaningSessionRecord,
 } from "@cleanbot/shared";
 
 export class ApiError extends Error {
@@ -16,7 +18,11 @@ export class ApiError extends Error {
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export class CleanBotApi {
-  constructor(private readonly baseUrl: string, private readonly fetcher: FetchLike = fetch) {}
+  private readonly fetcher: FetchLike;
+
+  constructor(private readonly baseUrl: string, fetcher?: FetchLike) {
+    this.fetcher = fetcher ?? ((input, init) => globalThis.fetch(input, init));
+  }
 
   async createTask(request: CreateAutonomousTaskRequest): Promise<AutonomousTaskSnapshot> {
     return autonomousTaskSnapshotSchema.parse(await this.request("/api/tasks", { method: "POST", body: JSON.stringify(request) }));
@@ -32,6 +38,10 @@ export class CleanBotApi {
 
   async chat(instruction: string): Promise<AgentChatResponse> {
     return agentChatResponseSchema.parse(await this.request("/api/agent/chat", { method: "POST", body: JSON.stringify({ instruction }) }));
+  }
+
+  async recentSessions(): Promise<readonly CleaningSessionRecord[]> {
+    return cleaningSessionRecordSchema.array().parse(await this.request("/api/history/sessions"));
   }
 
   private async request(path: string, init: RequestInit = {}): Promise<unknown> {

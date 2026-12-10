@@ -23,6 +23,7 @@ export class AutonomousTaskService {
   private readonly safetyReservePercent: number;
   private readonly idFactory: () => string;
   private readonly now: () => Date;
+  private readonly onCheckpoint: TaskServiceOptions["onCheckpoint"];
   private activeTaskId: string | null = null;
 
   constructor(private readonly port: TaskExecutionPort, options: TaskServiceOptions = {}) {
@@ -36,6 +37,7 @@ export class AutonomousTaskService {
     }
     this.idFactory = options.idFactory ?? randomUUID;
     this.now = options.now ?? (() => new Date());
+    this.onCheckpoint = options.onCheckpoint;
   }
 
   startCleanHouseTask(): AutonomousTaskSnapshot {
@@ -412,14 +414,17 @@ export class AutonomousTaskService {
       updatedAt: this.now().toISOString(),
     };
     this.refreshSnapshot(record);
+    this.onCheckpoint?.(record.snapshot, this.port.getSimulationState());
   }
 
   private setPhase(record: TaskMutableRecord, phase: AutonomousTaskPhase): void {
     record.snapshot = { ...record.snapshot, phase, updatedAt: this.now().toISOString() };
+    if (phase === "observing") this.onCheckpoint?.(record.snapshot, this.port.getSimulationState());
   }
 
   private updateObjective(record: TaskMutableRecord, objective: TaskMutableRecord["snapshot"]["currentObjective"]): void {
     record.snapshot = { ...record.snapshot, currentObjective: objective, updatedAt: this.now().toISOString() };
+    this.onCheckpoint?.(record.snapshot, this.port.getSimulationState());
   }
 
   private refreshSnapshot(record: TaskMutableRecord, simulation = this.port.getSimulationState()): AutonomousTaskSnapshot {

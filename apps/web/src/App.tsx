@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import type { AgentChatResponse, AgentToolCallRecord, AutonomousTaskSnapshot } from "@cleanbot/shared";
+import type { AgentChatResponse, AgentToolCallRecord, AutonomousTaskSnapshot, CleaningSessionRecord } from "@cleanbot/shared";
 import { HouseMapCanvas } from "./components/HouseMapCanvas.js";
 import { useDashboardFeed } from "./hooks/useDashboardFeed.js";
 import { cleanBotApi } from "./lib/api.js";
@@ -23,8 +23,13 @@ export default function App() {
   const [taskBusy, setTaskBusy] = useState<string | null>(null);
   const [taskOverride, setTaskOverride] = useState<AutonomousTaskSnapshot | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<readonly CleaningSessionRecord[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   useEffect(() => setTaskOverride(null), [snapshot?.task?.id, snapshot?.task?.updatedAt]);
+  useEffect(() => {
+    void cleanBotApi.recentSessions().then(setSessions).catch((error: unknown) => setHistoryError(error instanceof Error ? error.message : "History unavailable."));
+  }, []);
 
   const dirtCount = useMemo(() => snapshot?.environment.grid.flat().filter((cell) => cell.kind === "floor" && cell.dirty).length ?? 0, [snapshot]);
   const task = taskOverride ?? snapshot?.task ?? null;
@@ -201,6 +206,18 @@ export default function App() {
         </div>
         <div className="sequence-foot"><span>STREAM VERSION</span><code>#{feed.lastSequence.toString().padStart(5, "0")}</code><span className="sequence-connection">● {feed.connection}</span></div>
       </section>
+
+      <section className="panel history-panel">
+        <div className="panel-heading"><div><div className="section-label">PERSISTED RECORDS</div><h2>Cleaning history</h2></div><span className="event-count">{sessions.length} SESSIONS</span></div>
+        {historyError ? <p className="history-empty">{historyError}</p> : sessions.length === 0 ? <p className="history-empty">Completed cleaning sessions will appear here.</p> : <div className="history-table">
+          {sessions.slice(0, 8).map((session) => <article className="history-row" key={session.id}>
+            <div><strong>{session.roomsVisited.length ? session.roomsVisited.join(", ") : "House sweep"}</strong><span>{new Date(session.startedAt).toLocaleString()} · {durationText(session.startedAt, session.finishedAt)}</span></div>
+            <span className={`history-status ${session.status}`}>{session.status.replaceAll("_", " ")}</span>
+            <span>{session.cellsCleaned} cells</span>
+            <span>{session.finalBattery === null ? "—" : `${Math.round(session.initialBattery - session.finalBattery)}% used`}</span>
+          </article>)}
+        </div>}
+      </section>
     </div>
     <footer><span>CB</span> CLEANBOT AI <i /> DETERMINISTIC SIMULATION · M6 DASHBOARD</footer>
   </main>;
@@ -216,4 +233,10 @@ function currentRoom(snapshot: ReturnType<typeof useDashboardFeed>["snapshot"]):
 function formatToolResult(result: unknown): string {
   const serialized = JSON.stringify(result, null, 2);
   return serialized.length > 900 ? `${serialized.slice(0, 900)}…` : serialized;
+}
+
+function durationText(startedAt: string, finishedAt: string | null): string {
+  if (finishedAt === null) return "in progress";
+  const elapsedMinutes = Math.max(0, Math.round((Date.parse(finishedAt) - Date.parse(startedAt)) / 60_000));
+  return elapsedMinutes < 1 ? "<1 min" : `${elapsedMinutes} min`;
 }

@@ -115,6 +115,14 @@ describe("dashboard API client", () => {
     expect(fetcher.mock.calls[1]?.[0]).toBe("http://api.test/api/agent/chat");
   });
 
+  it("loads persisted cleaning history", async () => {
+    const api = new CleanBotApi("http://api.test", async () => Response.json([{
+      id: "69f1f0da-8f55-4772-8c23-2cf285b6d267", taskId: null, status: "completed", startedAt: new Date(0).toISOString(),
+      finishedAt: new Date(1).toISOString(), initialBattery: 100, finalBattery: 72.5, cellsCleaned: 4, roomsVisited: ["Kitchen"], interruptionReason: null, summary: "Done",
+    }]));
+    expect((await api.recentSessions())[0]).toMatchObject({ cellsCleaned: 4, roomsVisited: ["Kitchen"], finalBattery: 72.5 });
+  });
+
   it("surfaces backend errors as loading flows settle", async () => {
     const api = new CleanBotApi("http://api.test", async () => Response.json({ error: { message: "Task already active" } }, { status: 409 }));
     await expect(api.createTask({ kind: "clean_house_and_return" })).rejects.toMatchObject({ status: 409, message: "Task already active" });
