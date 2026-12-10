@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResponseCreateParamsNonStreaming, ResponseFunctionToolCall } from "openai/resources/responses/responses";
 import { DEFAULT_AGENT_CONFIG } from "./config.js";
 import { AgentModelError } from "./errors.js";
@@ -42,7 +42,7 @@ function dataFrom(result: Awaited<ReturnType<typeof executeAgentTool>>): unknown
 describe("agent tool registry", () => {
   it("publishes strict function schemas and validates arguments before execution", async () => {
     const definitions = getAgentFunctionTools();
-    expect(definitions).toHaveLength(6);
+    expect(definitions).toHaveLength(7);
     expect(definitions.every((definition) => definition.strict === true)).toBe(true);
     expect(definitions.every((definition) => definition.parameters?.additionalProperties === false)).toBe(true);
 
@@ -122,6 +122,20 @@ describe("agent tool registry", () => {
     expect(listAgentToolNames()).not.toContain("set_robot_position");
     expect(await executeAgentTool(runtime, "set_robot_position", '{"x":9,"y":8}')).toMatchObject({ ok: false, error: { code: "unknown_tool" } });
     expect(runtime.getSimulationState().robot.position).toEqual({ x: 1, y: 1 });
+  });
+
+  it("starts house-level work only through the injected task service callback", async () => {
+    const runtime = runtimeAtDefaultDock();
+    const start = vi.fn(() => ({ id: "task", status: "planning" }));
+    expect(await executeAgentTool(runtime, "start_house_cleaning", "{}", start)).toEqual({
+      ok: true,
+      data: { id: "task", status: "planning" },
+    });
+    expect(start).toHaveBeenCalledOnce();
+    expect(await executeAgentTool(runtime, "start_house_cleaning", "{}")).toMatchObject({
+      ok: false,
+      error: { code: "task_service_unavailable" },
+    });
   });
 
   it("refuses movement that violates battery constraints", async () => {

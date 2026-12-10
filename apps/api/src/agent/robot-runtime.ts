@@ -1,6 +1,6 @@
 import { advanceNavigation, planNavigation } from "../navigation/index.js";
 import type { NavigationState } from "../navigation/index.js";
-import { cleanCurrentCell, createDefaultEnvironment, createSimulationState, transitionRobotStatus } from "../simulator/index.js";
+import { chargeRobot, cleanCurrentCell as cleanSimulationCell, createDefaultEnvironment, createSimulationState, transitionRobotStatus } from "../simulator/index.js";
 import type { Position, RobotStatus, SimulationState } from "../simulator/index.js";
 import { RobotBusyError } from "./errors.js";
 
@@ -20,6 +20,13 @@ export interface NavigationToolResult {
   readonly reason?: string;
 }
 
+export interface NavigationTickResult {
+  readonly status: "moving" | "arrived" | "blocked" | "paused";
+  readonly position: Position;
+  readonly batteryPercent: number;
+  readonly reason?: string;
+}
+
 export interface CleanRoomToolResult {
   readonly status: "completed" | "paused" | "no-room" | "step-limit";
   readonly room: string | null;
@@ -28,12 +35,29 @@ export interface CleanRoomToolResult {
   readonly steps: number;
 }
 
+export interface CleanCellRuntimeResult {
+  readonly status: "cleaned" | "already-clean" | "paused";
+  readonly batteryPercent: number;
+}
+
+export interface ChargeRuntimeResult {
+  readonly status: "charged" | "fully-charged" | "paused";
+  readonly batteryPercent: number;
+  readonly ticks: number;
+}
+
+export interface PauseRuntimeResult {
+  readonly paused: boolean;
+  readonly status: RobotStatus;
+  readonly reason?: string;
+}
+
 export class RobotRuntime {
   private simulation: SimulationState;
   private navigation: NavigationState | null = null;
-  private activeOperation: "cleaning" | "returning" | null = null;
+  private activeOperation: "cleaning" | "returning" | "charging" | null = null;
   private pauseRequested = false;
-  private readonly pauseWaiters: Array<() => void> = [];
+  private readonly pauseWaiters: Array<(result: PauseRuntimeResult) => void> = [];
   private readonly yieldBetweenTicks: TickYield;
 
   constructor(options: RobotRuntimeOptions = {}) {
@@ -94,6 +118,14 @@ export class RobotRuntime {
     });
   }
 
+  async navigateOneTick(destination: Position): Promise<NavigationTickResult> {
+    return this.moveOneNavigationTick(destination, "cleaning");
+  }
+
+  async returnToDockOneTick(): Promise<NavigationTickResult> {
+    return this.moveOneNavigationTick(this.simulation.environment.dock, "returning");
+  }
+
   async returnToDock(): Promise<NavigationToolResult> {
     const dock = this.simulation.environment.dock;
     return this.runOperation("returning", async () => {
@@ -141,7 +173,7 @@ export class RobotRuntime {
         if (await this.pauseAtTickBoundary()) {
           return { status: "paused", room: room.name, cleanedCells, unreachableCells, steps };
         }
-        const cleaned = cleanCurrentCell(this.simulation);
+        const cleaned = cleanSimulationCell(this.simulation);
         this.simulation = cleaned.state;
         if (cleaned.outcome === "cleaned") cleanedCells += 1;
         steps += 1;
@@ -150,22 +182,55 @@ export class RobotRuntime {
     });
   }
 
-  async pauseRobot(): Promise<{ readonly paused: boolean; readonly status: RobotStatus; readonly reason?: string }> {
+  async cleanCurrentCell(): Promise<CleanCellRuntimeResult> {
+    return this.runOperation("cleaning", async () => {
+      if (await this.pauseAtTickBoundary()) {
+        return { status: "paused", batteryPercent: this.simulation.robot.batteryPercent };
+      }
+      const result = cleanSimulationCell(this.simulation);
+      this.simulation = result.state;
+      return { status: result.outcome, batteryPercent: this.simulation.robot.batteryPercent };
+    });
+  }
+
+  async chargeAtDock(): Promise<ChargeRuntimeResult> {
+    return this.runOperation("charging", async () => {
+      let ticks = 0;
+      while (this.simulation.robot.batteryPercent < 100) {
+        if (await this.pauseAtTickBoundary()) {
+          return { status: "paused", batteryPercent: this.simulation.robot.batteryPercent, ticks };
+        }
+        const result = chargeRobot(this.simulation);
+        this.simulation = result.state;
+        ticks += 1;
+      }
+      return {
+        status: ticks === 0 ? "fully-charged" : "charged",
+        batteryPercent: this.simulation.robot.batteryPercent,
+        ticks,
+      };
+    });
+  }
+
+  async pauseRobot(): Promise<PauseRuntimeResult> {
     if (this.activeOperation === null) {
       if (this.simulation.robot.status === "paused") return { paused: true, status: "paused" };
       if (this.simulation.robot.status === "cleaning" || this.simulation.robot.status === "returning") {
         this.updateRobot(transitionRobotStatus(this.simulation.robot, "paused"));
         return { paused: true, status: "paused" };
       }
+      if (this.simulation.robot.status === "charging") {
+        this.updateRobot(transitionRobotStatus(this.simulation.robot, "idle"));
+        return { paused: true, status: "idle", reason: "Charging stopped at a safe boundary" };
+      }
       return { paused: false, status: this.simulation.robot.status, reason: "No active operation to pause" };
     }
 
     this.pauseRequested = true;
-    await new Promise<void>((resolve) => this.pauseWaiters.push(resolve));
-    return { paused: this.simulation.robot.status === "paused", status: this.simulation.robot.status };
+    return new Promise<PauseRuntimeResult>((resolve) => this.pauseWaiters.push(resolve));
   }
 
-  private async runOperation<T>(status: "cleaning" | "returning", action: () => Promise<T>): Promise<T> {
+  private async runOperation<T>(status: "cleaning" | "returning" | "charging", action: () => Promise<T>): Promise<T> {
     if (this.activeOperation !== null) throw new RobotBusyError();
     const nextRobot = this.simulation.robot.status === status
       ? this.simulation.robot
@@ -183,6 +248,39 @@ export class RobotRuntime {
       this.activeOperation = null;
       this.resolvePauseWaiters();
     }
+  }
+
+  private async moveOneNavigationTick(
+    destination: Position,
+    status: "cleaning" | "returning",
+  ): Promise<NavigationTickResult> {
+    return this.runOperation(status, async () => {
+      if (await this.pauseAtTickBoundary()) {
+        return { status: "paused", position: { ...this.simulation.robot.position }, batteryPercent: this.simulation.robot.batteryPercent };
+      }
+      const navigation = planNavigation(this.simulation, destination);
+      this.navigation = navigation;
+      if (navigation.status === "blocked") {
+        return {
+          status: "blocked",
+          position: { ...this.simulation.robot.position },
+          batteryPercent: this.simulation.robot.batteryPercent,
+          reason: navigation.failureReason ?? "No valid route",
+        };
+      }
+      if (navigation.status === "arrived") {
+        return { status: "arrived", position: { ...this.simulation.robot.position }, batteryPercent: this.simulation.robot.batteryPercent };
+      }
+      const result = advanceNavigation(this.simulation, navigation);
+      this.simulation = result.simulation;
+      this.navigation = result.navigation;
+      return {
+        status: result.outcome === "blocked" ? "blocked" : result.outcome === "arrived" ? "arrived" : "moving",
+        position: { ...this.simulation.robot.position },
+        batteryPercent: this.simulation.robot.batteryPercent,
+        ...(result.outcome === "blocked" ? { reason: result.navigation.failureReason ?? "Navigation blocked" } : {}),
+      };
+    });
   }
 
   private async advanceToDestination(
@@ -213,15 +311,22 @@ export class RobotRuntime {
   }
 
   private applyPause(): void {
+    let result: PauseRuntimeResult;
     if (this.simulation.robot.status === "cleaning" || this.simulation.robot.status === "returning") {
       this.updateRobot(transitionRobotStatus(this.simulation.robot, "paused"));
+      result = { paused: true, status: "paused" };
+    } else if (this.simulation.robot.status === "charging") {
+      this.updateRobot(transitionRobotStatus(this.simulation.robot, "idle"));
+      result = { paused: true, status: "idle", reason: "Charging stopped at a safe boundary" };
+    } else {
+      result = { paused: true, status: this.simulation.robot.status };
     }
     this.pauseRequested = false;
-    this.resolvePauseWaiters();
+    this.resolvePauseWaiters(result);
   }
 
-  private resolvePauseWaiters(): void {
-    while (this.pauseWaiters.length > 0) this.pauseWaiters.shift()?.();
+  private resolvePauseWaiters(result: PauseRuntimeResult = { paused: true, status: this.simulation.robot.status }): void {
+    while (this.pauseWaiters.length > 0) this.pauseWaiters.shift()?.(result);
   }
 
   private navigationResult(

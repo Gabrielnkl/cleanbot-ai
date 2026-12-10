@@ -15,13 +15,14 @@ const SAFETY_INSTRUCTIONS = [
   "Never claim an action succeeded unless its tool result confirms success.",
   "You can only cause physical actions through the provided tools. Never request raw coordinates except as the destination argument to navigate_to.",
   "Do not invent house map, battery, cleaning, or navigation facts. Explain blocked or unsafe actions clearly.",
-  "clean_current_room only cleans the room the robot is currently in. Do not claim to clean the entire house.",
+  "clean_current_room only cleans the room the robot is currently in. For an entire-house request, use start_house_cleaning and report that it has started unless the returned task is already complete.",
 ].join(" ");
 
 export interface AgentServiceOptions {
   readonly client: ResponsesClient;
   readonly runtime: RobotRuntime;
   readonly config?: AgentConfig;
+  readonly startHouseCleaning?: () => unknown | Promise<unknown>;
 }
 
 export class AgentService {
@@ -77,7 +78,7 @@ export class AgentService {
           };
         }
         callCount += 1;
-        const execution = await executeAgentTool(this.options.runtime, call.name, call.arguments);
+        const execution = await executeAgentTool(this.options.runtime, call.name, call.arguments, this.options.startHouseCleaning);
         const record: AgentToolCallRecord = {
           callId: call.call_id,
           name: call.name,
@@ -119,6 +120,11 @@ export class AgentService {
   }
 }
 
-export function createAgentService(client: ResponsesClient, runtime: RobotRuntime, config?: AgentConfig): AgentService {
-  return new AgentService({ client, runtime, ...(config === undefined ? {} : { config }) });
+export function createAgentService(
+  client: ResponsesClient,
+  runtime: RobotRuntime,
+  config?: AgentConfig,
+  startHouseCleaning?: () => unknown | Promise<unknown>,
+): AgentService {
+  return new AgentService({ client, runtime, ...(config === undefined ? {} : { config }), ...(startHouseCleaning === undefined ? {} : { startHouseCleaning }) });
 }
