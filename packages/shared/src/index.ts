@@ -120,3 +120,20 @@ export const dashboardEventSchema = z.discriminatedUnion("type", [
 export type DashboardSnapshot = z.infer<typeof dashboardSnapshotSchema>;
 export type DashboardEvent = z.infer<typeof dashboardEventSchema>;
 export type AgentActivity = z.infer<typeof agentActivitySchema>;
+
+export const cleaningSessionRecordSchema = z.object({
+  id: z.string().uuid(), taskId: z.string().uuid().nullable(), status: z.enum(["in_progress", "paused", "interrupted", "completed", "failed", "cancelled"]), startedAt: z.string().datetime(), finishedAt: z.string().datetime().nullable(),
+  initialBattery: z.number().min(0).max(100), finalBattery: z.number().min(0).max(100).nullable(), cellsCleaned: z.number().int().nonnegative(),
+  roomsVisited: z.array(z.string()), interruptionReason: z.string().nullable(), summary: z.string().nullable(),
+}).strict();
+export const taskHistoryRecordSchema = z.object({
+  id: z.string().uuid(), taskType: z.string(), objective: z.string(), status: autonomousTaskStatusSchema, phase: autonomousTaskPhaseSchema, currentObjective: z.string().nullable(),
+  failureReason: z.string().nullable(), createdAt: z.string().datetime(), startedAt: z.string().datetime().nullable(), updatedAt: z.string().datetime(),
+  completedAt: z.string().datetime().nullable(), cancellationReason: z.string().nullable(),
+}).strict();
+export const memoryRecordSchema = z.object({ id: z.string().uuid(), category: z.enum(["room_description", "room_priority", "cleaning_restriction"]), content: z.string(), createdAt: z.string().datetime(), updatedAt: z.string().datetime() }).strict();
+export const cleaningEventRecordSchema = z.object({ id: z.string().uuid(), sessionId: z.string().uuid().nullable(), taskId: z.string().uuid().nullable(), roomId: z.string().nullable(), eventType: z.enum(["task_created", "navigation_started", "room_entered", "cleaning_started", "cleaning_progress", "obstacle_encountered", "route_replanned", "battery_reserve_reached", "returned_to_dock", "task_paused", "task_resumed", "task_completed", "task_cancelled", "task_failed", "task_interrupted"]), details: z.record(z.unknown()), occurredAt: z.string().datetime() }).strict();
+export type CleaningSessionRecord = z.infer<typeof cleaningSessionRecordSchema>;
+export type TaskHistoryRecord = z.infer<typeof taskHistoryRecordSchema>;
+export type MemoryRecord = z.infer<typeof memoryRecordSchema>;
+export type CleaningEventRecord = z.infer<typeof cleaningEventRecordSchema>;

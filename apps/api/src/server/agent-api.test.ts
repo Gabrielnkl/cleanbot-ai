@@ -2,13 +2,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
 import { AgentModelError } from "../agent/errors.js";
+import { createTestPersistence } from "./test-persistence.js";
 
 describe("POST /api/agent/chat", () => {
   let app: FastifyInstance | undefined;
+  let testDatabase: ReturnType<typeof createTestPersistence> | undefined;
 
   afterEach(async () => {
     await app?.close();
     app = undefined;
+    testDatabase?.database.sqlite.close();
+    testDatabase = undefined;
     vi.unstubAllEnvs();
   });
 
@@ -20,7 +24,8 @@ describe("POST /api/agent/chat", () => {
         toolCalls: [],
       })),
     };
-    app = await buildApp({ agentService });
+    testDatabase = createTestPersistence();
+    app = await buildApp({ agentService, persistence: testDatabase.repository });
 
     const response = await app.inject({
       method: "POST",
@@ -34,7 +39,8 @@ describe("POST /api/agent/chat", () => {
 
   it("rejects malformed instructions before calling the agent", async () => {
     const agentService = { run: vi.fn(async () => ({ reply: "unused", status: "completed" as const, toolCalls: [] })) };
-    app = await buildApp({ agentService });
+    testDatabase = createTestPersistence();
+    app = await buildApp({ agentService, persistence: testDatabase.repository });
     const response = await app.inject({ method: "POST", url: "/api/agent/chat", payload: { instruction: " ", extra: true } });
 
     expect(response.statusCode).toBe(400);
@@ -43,7 +49,8 @@ describe("POST /api/agent/chat", () => {
 
   it("returns a configuration error without requiring a key at server startup", async () => {
     vi.stubEnv("OPENAI_API_KEY", "");
-    app = await buildApp();
+    testDatabase = createTestPersistence();
+    app = await buildApp({ persistence: testDatabase.repository });
     const response = await app.inject({ method: "POST", url: "/api/agent/chat", payload: { instruction: "Hello" } });
 
     expect(response.statusCode).toBe(503);
@@ -52,7 +59,8 @@ describe("POST /api/agent/chat", () => {
 
   it("maps model failures to a safe API error response", async () => {
     const agentService = { run: vi.fn(async () => { throw new AgentModelError("private provider detail"); }) };
-    app = await buildApp({ agentService });
+    testDatabase = createTestPersistence();
+    app = await buildApp({ agentService, persistence: testDatabase.repository });
     const response = await app.inject({ method: "POST", url: "/api/agent/chat", payload: { instruction: "Hello" } });
 
     expect(response.statusCode).toBe(502);

@@ -1,7 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import { agentChatRequestSchema, agentChatResponseSchema, autonomousTaskSnapshotSchema, createAutonomousTaskRequestSchema, dashboardEventSchema, dashboardSnapshotSchema, healthResponseSchema } from "@cleanbot/shared";
+import { agentChatRequestSchema, agentChatResponseSchema, autonomousTaskSnapshotSchema, cleaningEventRecordSchema, cleaningSessionRecordSchema, createAutonomousTaskRequestSchema, dashboardEventSchema, dashboardSnapshotSchema, healthResponseSchema, memoryRecordSchema, taskHistoryRecordSchema } from "@cleanbot/shared";
 import type { AgentActivity, DashboardEvent, DashboardSnapshot } from "@cleanbot/shared";
 import { randomUUID } from "node:crypto";
 import { AgentModelError } from "../agent/errors.js";
@@ -10,6 +10,10 @@ import { readAgentConfig } from "../agent/config.js";
 import { createOpenAIResponsesClient } from "../agent/model-client.js";
 import { RobotRuntime } from "../agent/robot-runtime.js";
 import { AutonomousTaskService, TaskServiceError } from "../tasks/index.js";
+import { db as defaultDb, sqlite as defaultSqlite } from "../database/client.js";
+import { applyMigrations } from "../database/migration-runner.js";
+import { memoryInputSchema, PersistenceRepository } from "../database/repository.js";
+import { createSimulationState } from "../simulator/index.js";
 
 type DashboardEventPayload = DashboardEvent extends infer Event
   ? Event extends DashboardEvent ? Omit<Event, "sequence" | "timestamp" | "streamId"> : never
@@ -19,14 +23,21 @@ export interface BuildAppOptions {
   readonly agentService?: Pick<AgentService, "run">;
   readonly runtime?: RobotRuntime;
   readonly taskService?: AutonomousTaskService;
+  readonly persistence?: PersistenceRepository;
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
+  if (options.persistence === undefined) applyMigrations();
+  const persistence = options.persistence ?? new PersistenceRepository({ db: defaultDb, sqlite: defaultSqlite });
+  // Use the shared SQLite handle for default storage; tests may inject an isolated repository.
+  const loadedEnvironment = persistence.loadEnvironment();
+  const runtime = options.runtime ?? new RobotRuntime(loadedEnvironment === null ? {} : { initialState: createSimulationState(loadedEnvironment) });
+  if (loadedEnvironment === null) persistence.saveEnvironment(runtime.getSimulationState().environment);
+  persistence.interruptUnfinishedTasks();
   const app = Fastify({ logger: true });
   await app.register(cors, { origin: true });
   await app.register(websocket);
-  const runtime = options.runtime ?? new RobotRuntime();
-  const taskService = options.taskService ?? new AutonomousTaskService(runtime);
+  const taskService = options.taskService ?? new AutonomousTaskService(runtime, { onCheckpoint: (snapshot, simulation) => persistence.persistTaskCheckpoint(snapshot, simulation) });
   const clients = new Set<{ send(data: string): void }>();
   const initialDirt = new Set(runtime.getSimulationState().environment.grid.flatMap((row, y) => row.flatMap((cell, x) =>
     cell.kind === "floor" && cell.dirty ? [`${x},${y}`] : [],
@@ -176,6 +187,32 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     });
   }
+
+  app.get("/api/history/sessions", async (_request, reply) => reply.send(persistence.recentSessions().map((session) => cleaningSessionRecordSchema.parse(session))));
+  app.get<{ Params: { id: string } }>("/api/history/sessions/:id", async (request, reply) => {
+    const session = persistence.getSession(request.params.id);
+    return session === null ? reply.code(404).send({ error: { code: "session_not_found", message: "Cleaning session not found." } }) : reply.send(cleaningSessionRecordSchema.parse(session));
+  });
+  app.get("/api/history/tasks", async (_request, reply) => reply.send(persistence.listTasks().map((task) => taskHistoryRecordSchema.parse(task))));
+  app.get<{ Querystring: { taskId?: string } }>("/api/history/events", async (request, reply) => reply.send(persistence.recentEvents(100, request.query.taskId).map((event) => cleaningEventRecordSchema.parse(event))));
+  app.get<{ Params: { id: string } }>("/api/history/tasks/:id", async (request, reply) => {
+    const task = persistence.getTask(request.params.id);
+    return task === null ? reply.code(404).send({ error: { code: "task_not_found", message: "Task not found." } }) : reply.send({ task: taskHistoryRecordSchema.parse(task.task), checkpointAvailable: task.checkpoint !== null });
+  });
+  app.get("/api/memory", async (_request, reply) => reply.send(persistence.recentMemory().map((memory) => memoryRecordSchema.parse(memory))));
+  app.post("/api/memory", async (request, reply) => {
+    const validation = memoryInputSchema.safeParse(request.body);
+    if (!validation.success) return reply.code(400).send({ error: { code: "invalid_memory", message: "Memory must be a validated room description, room priority, or cleaning restriction." } });
+    const id = randomUUID();
+    persistence.saveMemory(validation.data, id);
+    const memory = persistence.recentMemory().find((record) => record.id === id);
+    return reply.code(201).send(memory === undefined ? null : memoryRecordSchema.parse(memory));
+  });
+  app.get("/api/preferences", async (_request, reply) => reply.send(persistence.getPreferences()));
+  app.put<{ Params: { key: string } }>("/api/preferences/:key", async (request, reply) => {
+    try { persistence.setPreference(request.params.key, request.body); return reply.send({ key: request.params.key, value: request.body }); }
+    catch { return reply.code(400).send({ error: { code: "invalid_preference", message: "Preference key or value is invalid." } }); }
+  });
 
   return app;
 }

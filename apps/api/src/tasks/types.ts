@@ -51,6 +51,7 @@ export interface TaskServiceOptions {
   readonly safetyReservePercent?: number;
   readonly idFactory?: () => string;
   readonly now?: () => Date;
+  readonly onCheckpoint?: (snapshot: AutonomousTaskSnapshot, simulation: SimulationState) => void;
 }
 
 export interface TaskMutableRecord {
