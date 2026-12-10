@@ -64,7 +64,15 @@ The tools are `get_robot_status`, `get_house_map`, `navigate_to`, `clean_current
 
 Battery estimates use A* shortest-path movement cost (`0.5` percentage points per move), the simulator's cleaning cost (`0.5` points per dirty cell), and a fixed 2 percentage-point return reserve. The estimator checks a route to the dock before each movement and cleaning operation; battery values only change through simulator actions. A newly unreachable dock produces a blocked task instead of unsafe movement.
 
-Pause requests take effect at the next simulator tick boundary. Resume starts planning again from the live environment and battery state. Tasks and live simulator state are held in memory and reset on API restart. Task endpoints are ready for future UI controls, but this milestone does not add dashboard integration or persistence.
+Pause requests take effect at the next simulator tick boundary. Resume starts planning again from the live environment and battery state. Tasks and live simulator state are held in memory and reset on API restart; M6 connects the task endpoints to the dashboard, without persistence.
+
+## M6 interactive dashboard
+
+The Vite dashboard at <http://127.0.0.1:5173> renders the current backend house, robot, route, task, battery, and cleaning progress. The Canvas renderer consumes snapshots only; zoom and pan affect the view but never simulator state. Robot animation interpolates only between adjacent positions received from the API.
+
+The API sends a versioned `DashboardEvent` on `/ws`. Each connection starts with a full snapshot. State events carry the complete current dashboard snapshot, and the server emits them only when robot, environment, route, task, or cleaning state changes. `streamId` identifies an API process and `sequence` orders its events. The browser ignores duplicate or stale sequence numbers and accepts a lower sequence after a process restart. Reconnecting opens a new socket and receives a fresh snapshot.
+
+Task controls call the M5 `/api/tasks` endpoints; chat calls M4 `/api/agent/chat`. Agent explanations and tool results appear in chat, while the event panel shows server activity separately. Copy `apps/web/.env.example` to `apps/web/.env` to configure `VITE_API_URL` for another API origin; OpenAI credentials remain on the API server.
 
 ## Architecture decisions
 
@@ -75,4 +83,4 @@ Pause requests take effect at the next simulator tick boundary. Resume starts pl
 
 ## Roadmap
 
-M1 foundation ✓ → M2 deterministic simulation ✓ → M3 navigation ✓ → M4 OpenAI agent ✓ → M5 autonomous behavior ✓ → M6 real-time dashboard → M7 persistent memory → M8 portfolio polish.
+M1 foundation ✓ → M2 deterministic simulation ✓ → M3 navigation ✓ → M4 OpenAI agent ✓ → M5 autonomous behavior ✓ → M6 real-time dashboard ✓ → M7 persistent memory → M8 portfolio polish.

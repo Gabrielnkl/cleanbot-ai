@@ -1,13 +1,19 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import { agentChatRequestSchema, agentChatResponseSchema, autonomousTaskSnapshotSchema, createAutonomousTaskRequestSchema, healthResponseSchema } from "@cleanbot/shared";
+import { agentChatRequestSchema, agentChatResponseSchema, autonomousTaskSnapshotSchema, createAutonomousTaskRequestSchema, dashboardEventSchema, dashboardSnapshotSchema, healthResponseSchema } from "@cleanbot/shared";
+import type { AgentActivity, DashboardEvent, DashboardSnapshot } from "@cleanbot/shared";
+import { randomUUID } from "node:crypto";
 import { AgentModelError } from "../agent/errors.js";
 import { AgentService, createAgentService } from "../agent/agent-service.js";
 import { readAgentConfig } from "../agent/config.js";
 import { createOpenAIResponsesClient } from "../agent/model-client.js";
 import { RobotRuntime } from "../agent/robot-runtime.js";
 import { AutonomousTaskService, TaskServiceError } from "../tasks/index.js";
+
+type DashboardEventPayload = DashboardEvent extends infer Event
+  ? Event extends DashboardEvent ? Omit<Event, "sequence" | "timestamp" | "streamId"> : never
+  : never;
 
 export interface BuildAppOptions {
   readonly agentService?: Pick<AgentService, "run">;
@@ -21,6 +27,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await app.register(websocket);
   const runtime = options.runtime ?? new RobotRuntime();
   const taskService = options.taskService ?? new AutonomousTaskService(runtime);
+  const clients = new Set<{ send(data: string): void }>();
+  const initialDirt = new Set(runtime.getSimulationState().environment.grid.flatMap((row, y) => row.flatMap((cell, x) =>
+    cell.kind === "floor" && cell.dirty ? [`${x},${y}`] : [],
+  )));
+  const streamId = randomUUID();
+  let sequence = 0;
   let agentService = options.agentService;
   const apiKey = process.env.OPENAI_API_KEY;
   if (agentService === undefined && apiKey !== undefined && apiKey.trim().length > 0) {
@@ -33,9 +45,67 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return reply.send(payload);
   });
 
+  const createSnapshot = (): DashboardSnapshot => {
+    const simulation = runtime.getSimulationState();
+    const environment = simulation.environment;
+    const navigation = runtime.getNavigationState();
+    const tasks = taskService.listTasks();
+    const latestTask = tasks[tasks.length - 1] ?? null;
+    const cleanedCells = [...initialDirt]
+      .filter((key) => {
+        const [x, y] = key.split(",").map(Number);
+        const cell = environment.grid[y!]?.[x!];
+        return cell?.kind === "floor" && !cell.dirty;
+      })
+      .map((key) => {
+        const [x, y] = key.split(",").map(Number);
+        return { x: x!, y: y! };
+      });
+    return dashboardSnapshotSchema.parse({
+      robot: simulation.robot,
+      environment: { ...environment, cleanedCells },
+      navigation: navigation === null ? null : {
+        destination: navigation.destination,
+        remainingPath: navigation.remainingPath,
+        status: navigation.status,
+      },
+      task: latestTask,
+    });
+  };
+
+  const broadcast = (event: DashboardEventPayload): void => {
+    const validated = dashboardEventSchema.parse({ ...event, streamId, sequence: ++sequence, timestamp: new Date().toISOString() });
+    const serialized = JSON.stringify(validated);
+    for (const client of clients) {
+      try { client.send(serialized); } catch (error) {
+        requestLog(error);
+      }
+    }
+  };
+
   app.get("/ws", { websocket: true }, (socket) => {
-    socket.send(JSON.stringify({ type: "connected" }));
+    const client = socket as unknown as { send(data: string): void; on(event: "close", callback: () => void): void };
+    clients.add(client);
+    client.send(JSON.stringify(dashboardEventSchema.parse({ type: "snapshot", streamId, sequence: ++sequence, timestamp: new Date().toISOString(), snapshot: createSnapshot() })));
+    client.on("close", () => clients.delete(client));
   });
+
+  let previousSnapshot = createSnapshot();
+  const updateTimer = setInterval(() => {
+    try {
+      const current = createSnapshot();
+      if (JSON.stringify(current.robot) !== JSON.stringify(previousSnapshot.robot)) broadcast({ type: "robot_state", snapshot: current });
+      if (JSON.stringify(current.environment) !== JSON.stringify(previousSnapshot.environment)) broadcast({ type: "environment_update", snapshot: current });
+      if (JSON.stringify(current.navigation) !== JSON.stringify(previousSnapshot.navigation)) broadcast({ type: "navigation_update", snapshot: current });
+      if (JSON.stringify(current.task) !== JSON.stringify(previousSnapshot.task)) broadcast({ type: "task_state", snapshot: current });
+      if (current.robot.cleaning.dirtRemoved !== previousSnapshot.robot.cleaning.dirtRemoved) broadcast({ type: "cleaning_progress", snapshot: current });
+      previousSnapshot = current;
+    } catch (error) {
+      broadcast({ type: "error", message: error instanceof Error ? error.message : "Dashboard state update failed." });
+    }
+  }, 75);
+  updateTimer.unref();
+  app.addHook("onClose", async () => clearInterval(updateTimer));
 
   app.post("/api/agent/chat", async (request, reply) => {
     const validation = agentChatRequestSchema.safeParse(request.body);
@@ -53,10 +123,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       });
     }
 
+    const activityId = randomUUID();
+    broadcast({ type: "agent_activity", activity: { id: activityId, status: "started", instruction: validation.data.instruction, message: null } });
     try {
       const result = await agentService.run(validation.data.instruction);
+      const activity: AgentActivity = { id: activityId, status: "completed", instruction: validation.data.instruction, message: result.reply, toolCalls: result.toolCalls };
+      broadcast({ type: "agent_activity", activity });
       return reply.send(agentChatResponseSchema.parse(result));
     } catch (error) {
+      const message = error instanceof AgentModelError ? error.message : "Agent request failed.";
+      broadcast({ type: "agent_activity", activity: { id: activityId, status: "failed", instruction: validation.data.instruction, message } });
+      broadcast({ type: "error", message: "The agent request failed." });
       if (error instanceof AgentModelError) {
         request.log.error({ error: error.message }, "Agent model request failed");
         return reply.code(502).send({ error: { code: "model_error", message: "The agent could not complete the model request." } });
@@ -101,4 +178,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   return app;
+}
+
+function requestLog(error: unknown): void {
+  // The polling broadcaster may encounter a client that closed between updates.
+  if (error instanceof Error) console.warn("Dashboard WebSocket send failed:", error.message);
 }

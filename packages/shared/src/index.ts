@@ -65,3 +65,58 @@ export type AutonomousTaskPhase = z.infer<typeof autonomousTaskPhaseSchema>;
 export type TaskObjective = z.infer<typeof taskObjectiveSchema>;
 export type AutonomousTaskSnapshot = z.infer<typeof autonomousTaskSnapshotSchema>;
 export type CreateAutonomousTaskRequest = z.infer<typeof createAutonomousTaskRequestSchema>;
+
+const dashboardPositionSchema = z.object({ x: z.number().int(), y: z.number().int() }).strict();
+const dashboardRoomSchema = z.object({
+  id: z.string(), name: z.string(),
+  bounds: z.object({ x: z.number().int(), y: z.number().int(), width: z.number().int(), height: z.number().int() }).strict(),
+}).strict();
+const dashboardCellSchema = z.object({ kind: z.enum(["floor", "wall", "obstacle"]), roomId: z.string().nullable(), dirty: z.boolean() }).strict();
+const dashboardCleaningStatsSchema = z.object({ moves: z.number().int().nonnegative(), cellsCleaned: z.number().int().nonnegative(), dirtRemoved: z.number().int().nonnegative(), ticks: z.number().int().nonnegative() }).strict();
+
+export const dashboardSnapshotSchema = z.object({
+  robot: z.object({
+    position: dashboardPositionSchema,
+    batteryPercent: z.number().min(0).max(100),
+    status: z.enum(["idle", "cleaning", "paused", "returning", "charging"]),
+    currentTarget: dashboardPositionSchema.nullable(),
+    cleaning: dashboardCleaningStatsSchema,
+  }).strict(),
+  environment: z.object({
+    width: z.number().int().positive(), height: z.number().int().positive(),
+    dock: dashboardPositionSchema,
+    rooms: z.array(dashboardRoomSchema),
+    grid: z.array(z.array(dashboardCellSchema)),
+    cleanedCells: z.array(dashboardPositionSchema),
+  }).strict(),
+  navigation: z.object({
+    destination: dashboardPositionSchema,
+    remainingPath: z.array(dashboardPositionSchema),
+    status: z.enum(["navigating", "arrived", "blocked"]),
+  }).strict().nullable(),
+  task: autonomousTaskSnapshotSchema.nullable(),
+}).strict();
+
+export const agentActivitySchema = z.object({
+  id: z.string(),
+  status: z.enum(["started", "completed", "failed"]),
+  instruction: z.string(),
+  message: z.string().nullable(),
+  toolCalls: z.array(agentToolCallRecordSchema).optional(),
+}).strict();
+
+const dashboardEventBase = { streamId: z.string().uuid(), sequence: z.number().int().positive(), timestamp: z.string().datetime() };
+export const dashboardEventSchema = z.discriminatedUnion("type", [
+  z.object({ ...dashboardEventBase, type: z.literal("snapshot"), snapshot: dashboardSnapshotSchema }).strict(),
+  z.object({ ...dashboardEventBase, type: z.literal("robot_state"), snapshot: dashboardSnapshotSchema }).strict(),
+  z.object({ ...dashboardEventBase, type: z.literal("environment_update"), snapshot: dashboardSnapshotSchema }).strict(),
+  z.object({ ...dashboardEventBase, type: z.literal("navigation_update"), snapshot: dashboardSnapshotSchema }).strict(),
+  z.object({ ...dashboardEventBase, type: z.literal("task_state"), snapshot: dashboardSnapshotSchema }).strict(),
+  z.object({ ...dashboardEventBase, type: z.literal("cleaning_progress"), snapshot: dashboardSnapshotSchema }).strict(),
+  z.object({ ...dashboardEventBase, type: z.literal("agent_activity"), activity: agentActivitySchema }).strict(),
+  z.object({ ...dashboardEventBase, type: z.literal("error"), message: z.string() }).strict(),
+]);
+
+export type DashboardSnapshot = z.infer<typeof dashboardSnapshotSchema>;
+export type DashboardEvent = z.infer<typeof dashboardEventSchema>;
+export type AgentActivity = z.infer<typeof agentActivitySchema>;
