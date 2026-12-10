@@ -24,3 +24,44 @@ export const agentChatResponseSchema = z.object({
 export type AgentChatRequest = z.infer<typeof agentChatRequestSchema>;
 export type AgentToolCallRecord = z.infer<typeof agentToolCallRecordSchema>;
 export type AgentChatResponse = z.infer<typeof agentChatResponseSchema>;
+
+export const autonomousTaskStatusSchema = z.enum([
+  "idle", "planning", "navigating", "cleaning", "returning_to_dock", "charging",
+  "completed", "paused", "blocked", "failed", "cancelled",
+]);
+
+export const autonomousTaskPhaseSchema = z.enum([
+  "idle", "observing", "selecting_objective", "navigating", "cleaning", "returning_to_dock",
+  "charging", "paused", "completed", "blocked", "failed", "cancelled",
+]);
+
+export const taskObjectiveSchema = z.object({
+  roomId: z.string(),
+  roomName: z.string(),
+  position: z.object({ x: z.number().int(), y: z.number().int() }).strict(),
+});
+
+export const autonomousTaskSnapshotSchema = z.object({
+  id: z.string().uuid(),
+  kind: z.literal("clean_house_and_return"),
+  status: autonomousTaskStatusSchema,
+  phase: autonomousTaskPhaseSchema,
+  currentObjective: taskObjectiveSchema.nullable(),
+  completedRooms: z.array(z.string()),
+  remainingRooms: z.array(z.string()),
+  cleanedCells: z.number().int().nonnegative(),
+  message: z.string().nullable(),
+  failureReason: z.string().nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+}).strict();
+
+export const createAutonomousTaskRequestSchema = z.object({
+  kind: z.literal("clean_house_and_return"),
+}).strict();
+
+export type AutonomousTaskStatus = z.infer<typeof autonomousTaskStatusSchema>;
+export type AutonomousTaskPhase = z.infer<typeof autonomousTaskPhaseSchema>;
+export type TaskObjective = z.infer<typeof taskObjectiveSchema>;
+export type AutonomousTaskSnapshot = z.infer<typeof autonomousTaskSnapshotSchema>;
+export type CreateAutonomousTaskRequest = z.infer<typeof createAutonomousTaskRequestSchema>;

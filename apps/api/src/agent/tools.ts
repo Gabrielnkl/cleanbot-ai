@@ -8,7 +8,7 @@ const navigateArgumentsSchema = z.object({
   y: z.number().int().nonnegative(),
 }).strict();
 
-export type AgentToolName = "get_robot_status" | "get_house_map" | "navigate_to" | "clean_current_room" | "pause_robot" | "return_to_dock";
+export type AgentToolName = "get_robot_status" | "get_house_map" | "navigate_to" | "clean_current_room" | "pause_robot" | "return_to_dock" | "start_house_cleaning";
 
 export type ToolExecutionResult =
   | { readonly ok: true; readonly data: unknown }
@@ -109,6 +109,16 @@ const tools: readonly AgentToolDefinition[] = [
         : { ok: false, data: result, error: { code: result.status, message: result.reason ?? `Return ${result.status}` } };
     },
   },
+  {
+    name: "start_house_cleaning",
+    description: "Start the deterministic autonomous task that cleans all reachable named rooms, manages battery, and returns to the charging dock. Returns a task ID for status inspection.",
+    parameters: emptyParameters,
+    argumentsSchema: emptyArgumentsSchema,
+    execute: async (_runtime, argumentsValue) => {
+      emptyArgumentsSchema.parse(argumentsValue);
+      return { ok: false, error: { code: "task_service_unavailable", message: "Autonomous task execution is unavailable." } };
+    },
+  },
 ];
 
 export function getAgentFunctionTools(): FunctionTool[] {
@@ -129,6 +139,7 @@ export async function executeAgentTool(
   runtime: RobotRuntime,
   name: string,
   rawArguments: string,
+  startHouseCleaning?: () => unknown | Promise<unknown>,
 ): Promise<ToolExecutionResult> {
   const tool = tools.find((candidate) => candidate.name === name);
   if (tool === undefined) return { ok: false, error: { code: "unknown_tool", message: `Unknown tool: ${name}` } };
@@ -150,6 +161,12 @@ export async function executeAgentTool(
     };
   }
   try {
+    if (tool.name === "start_house_cleaning") {
+      if (startHouseCleaning === undefined) {
+        return { ok: false, error: { code: "task_service_unavailable", message: "Autonomous task execution is unavailable." } };
+      }
+      return { ok: true, data: await startHouseCleaning() };
+    }
     return await tool.execute(runtime, validation.data);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Tool execution failed.";

@@ -52,11 +52,19 @@ All automated tests use a mocked Responses client and need no OpenAI key or netw
 
 ## M4 agent architecture
 
-`POST /api/agent/chat` validates the instruction with the shared Zod schema, then sends it to the API's custom agent loop. The loop adds a current robot observation, exposes six strict function tools, validates every returned argument with Zod, executes tools sequentially through the TypeScript registry, and sends JSON tool outputs back with `previous_response_id` until the model returns text. The loop stops after six model iterations, twelve tool calls, or three invalid argument payloads. Each SDK request has a 20 second timeout and automatic retries are disabled.
+`POST /api/agent/chat` validates the instruction with the shared Zod schema, then sends it to the API's custom agent loop. The loop adds a current robot observation, exposes seven strict function tools, validates every returned argument with Zod, executes tools sequentially through the TypeScript registry, and sends JSON tool outputs back with `previous_response_id` until the model returns text. The loop stops after six model iterations, twelve tool calls, or three invalid argument payloads. Each SDK request has a 20 second timeout and automatic retries are disabled.
 
-The tools are `get_robot_status`, `get_house_map`, `navigate_to`, `clean_current_room`, `pause_robot`, and `return_to_dock`. Navigation uses the M3 pathfinder and `advanceNavigation`; cleaning and movement use the M2 simulator actions. The model cannot set a robot position directly, edit environment cells, change battery/statistics, or bypass simulator validation. Tool calls are non-parallel so physical actions are serialized. Runtime state is in memory and resets when the API restarts.
+The tools are `get_robot_status`, `get_house_map`, `navigate_to`, `clean_current_room`, `pause_robot`, `return_to_dock`, and `start_house_cleaning`. The last tool only starts a task in the deterministic M5 orchestrator; the model does not generate or execute movement plans.
 
-The endpoint uses a simple request/response lifecycle without streaming. A navigation or current-room cleaning tool runs to completion within that request, yielding between simulation ticks. A concurrent pause tool request can pause at a tick boundary. Persistent sessions, UI controls, and autonomous planning are later milestones.
+## M5 autonomous task execution
+
+`POST /api/tasks` starts `{ "kind": "clean_house_and_return" }` and returns a task snapshot. Inspect with `GET /api/tasks/:id`; control tasks with `POST /api/tasks/:id/pause`, `/resume`, and `/cancel`. The agent can start the same task through `start_house_cleaning`, which returns its task ID and initial status.
+
+`apps/api/src/tasks` owns an in-memory task state machine, objective selection, battery estimates, and bounded execution loop. It observes the simulator before each action, selects a reachable dirty cell in a named room, asks the existing navigation layer to advance one tick, then observes and replans. Cleaning happens one cell per tick through the M2 simulator. It returns to the dock after cleaning and charges there before resuming when needed. Tasks stop as blocked if no route or safe battery plan exists, and stop at a configurable execution-cycle limit rather than looping forever.
+
+Battery estimates use A* shortest-path movement cost (`0.5` percentage points per move), the simulator's cleaning cost (`0.5` points per dirty cell), and a fixed 2 percentage-point return reserve. The estimator checks a route to the dock before each movement and cleaning operation; battery values only change through simulator actions. A newly unreachable dock produces a blocked task instead of unsafe movement.
+
+Pause requests take effect at the next simulator tick boundary. Resume starts planning again from the live environment and battery state. Tasks and live simulator state are held in memory and reset on API restart. Task endpoints are ready for future UI controls, but this milestone does not add dashboard integration or persistence.
 
 ## Architecture decisions
 
@@ -67,4 +75,4 @@ The endpoint uses a simple request/response lifecycle without streaming. A navig
 
 ## Roadmap
 
-M1 foundation ✓ → M2 deterministic simulation ✓ → M3 navigation ✓ → M4 OpenAI agent ✓ → M5 autonomous behavior → M6 real-time dashboard → M7 persistent memory → M8 portfolio polish.
+M1 foundation ✓ → M2 deterministic simulation ✓ → M3 navigation ✓ → M4 OpenAI agent ✓ → M5 autonomous behavior ✓ → M6 real-time dashboard → M7 persistent memory → M8 portfolio polish.
