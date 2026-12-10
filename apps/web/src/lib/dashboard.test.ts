@@ -119,4 +119,16 @@ describe("dashboard API client", () => {
     const api = new CleanBotApi("http://api.test", async () => Response.json({ error: { message: "Task already active" } }, { status: 409 }));
     await expect(api.createTask({ kind: "clean_house_and_return" })).rejects.toMatchObject({ status: 409, message: "Task already active" });
   });
+
+  it("calls the native global fetch without losing its browser receiver", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ reply: "Ready.", status: "completed", toolCalls: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const api = new CleanBotApi("http://api.test");
+      expect((await api.chat("Hello")).reply).toBe("Ready.");
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -16,7 +16,12 @@ export class ApiError extends Error {
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export class CleanBotApi {
-  constructor(private readonly baseUrl: string, private readonly fetcher: FetchLike = fetch) {}
+  private readonly fetcher: FetchLike;
+
+  constructor(private readonly baseUrl: string, fetcher?: FetchLike) {
+    // Keep the browser's Window receiver when using the native fetch implementation.
+    this.fetcher = fetcher ?? ((input, init) => globalThis.fetch(input, init));
+  }
 
   async createTask(request: CreateAutonomousTaskRequest): Promise<AutonomousTaskSnapshot> {
     return autonomousTaskSnapshotSchema.parse(await this.request("/api/tasks", { method: "POST", body: JSON.stringify(request) }));

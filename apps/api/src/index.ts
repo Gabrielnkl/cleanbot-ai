@@ -1,5 +1,9 @@
-import "dotenv/config";
+import { config as loadDotenv } from "dotenv";
+import { fileURLToPath } from "node:url";
 import { buildApp } from "./server/app.js";
+
+// Resolve from this module so workspace commands and built runs both load the monorepo root .env.
+loadDotenv({ path: fileURLToPath(new URL("../../../.env", import.meta.url)) });
 
 const host = process.env.API_HOST ?? "127.0.0.1";
 const port = Number(process.env.API_PORT ?? 3001);
